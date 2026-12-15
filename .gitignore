@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+
+# JavaScript and TypeScript dependencies
+node_modules/
+
+# Build output and test coverage
+dist/
+coverage/
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# Mobile build artifacts
+android/
+ios/
+
+# Runtime logs
+*.log
+
+# Local accounts and SQLite journal files
+data/
