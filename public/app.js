@@ -19,7 +19,7 @@ const nameInput = document.querySelector('#name');
 const message = document.querySelector('#message');
 const list = document.querySelector('#players');
 const count = document.querySelector('#count');
-const button = form.querySelector('button');
+const button = form.querySelector('.entry-button');
 const mode = document.querySelector('#mode');
 const botLevel = document.querySelector('#bot-level');
 const botLevelField = document.querySelector('#bot-level-field');
@@ -32,9 +32,12 @@ const privateCodeField = document.querySelector('#private-code-field');
 const privateCodeInput = document.querySelector('#private-code');
 const roomInfo = document.querySelector('#room-info');
 const roomCodeText = document.querySelector('#room-code');
+const roomInviteInput = document.querySelector('#room-invite-link');
 const copyRoomCode = document.querySelector('#copy-room-code');
+const copyRoomLink = document.querySelector('#copy-room-link');
 const copyRoomMessage = document.querySelector('#copy-room-message');
 let myId = null;
+let joinGeneration = 0, joinPending = false, joinRecoveryMessage = '';
 const quiz = document.querySelector('#quiz');
 const title = document.querySelector('#question-title');
 const category = document.querySelector('#category');
@@ -45,11 +48,17 @@ const resultText = document.querySelector('#result');
 let interval;
 let matchInterval;
 let rematchInterval;
+let rematchDeadline = 0, rematchGeneration = 0, rematchAccepted = false;
 const combat = document.querySelector('#combat');
 const healthBars = document.querySelector('#health-bars');
 const matchTimer = document.querySelector('#match-timer');
 const matchResult = document.querySelector('#match-result');
 const matchSummary = document.querySelector('#match-summary');
+const resultPlayers = document.querySelector('#result-players');
+const showStats = document.querySelector('#show-stats');
+const closeStats = document.querySelector('#summary-close');
+showStats.addEventListener('click', () => { matchSummary.hidden = false; showStats.setAttribute('aria-expanded', 'true'); closeStats.focus(); });
+closeStats.addEventListener('click', () => { matchSummary.hidden = true; showStats.setAttribute('aria-expanded', 'false'); showStats.focus(); });
 const summaryPlayers = document.querySelector('#summary-players');
 const rematch = document.querySelector('#rematch');
 const rematchMessage = document.querySelector('#rematch-message');
@@ -59,6 +68,8 @@ const declineRematch = document.querySelector('#rematch-decline');
 const characterSelect = document.querySelector('#character-select');
 const characterList = document.querySelector('#characters');
 const arena = document.querySelector('#arena');
+const arenaFlair = document.querySelector('#arena-flair');
+const combatImpact = document.querySelector('#combat-impact');
 const fighters = document.querySelector('#fighters');
 const combatEvent = document.querySelector('#combat-event');
 const combatConnection = document.querySelector('#combat-connection');
@@ -70,14 +81,41 @@ const powerLabels = { shield: 'Escudo', lifesteal: 'Robo de vida', fog: 'Niebla'
 const powerDescriptions = { shield: 'Bloquea el siguiente golpe, incluso un especial.', lifesteal: 'El siguiente acierto recupera hasta 10 puntos de vida.', fog: 'Aplica niebla visual al escenario rival durante 2 segundos.' };
 let privateState = null, gameActive = false, fogTimer, ultimateTimer, combatEffectTimer;
 let characters = [];
+let activeStageUrl = null;
 const secretKey = 'trivia-fighter-session';
 let resumeSecret = sessionStorage.getItem(secretKey);
 let account = null;
 let guestTrialAvailable = null;
 let soundEnabled = false, audioContext = null;
+const warmupUI = createWarmupUI(socket, {
+  panel: document.querySelector('#warmup'), category: document.querySelector('#warmup-category'),
+  question: document.querySelector('#warmup-question'), timer: document.querySelector('#warmup-timer'),
+  answers: document.querySelector('#warmup-answers'), result: document.querySelector('#warmup-result'),
+  next: document.querySelector('#warmup-next'),
+});
+const gameGuide = createGameGuide(document.querySelector('#game-guide'), document.querySelectorAll('.guide-open'), document.querySelector('#guide-close'));
+const battleMusic = createBattleMusic(window.AudioContext || window.webkitAudioContext);
+let musicEnabled = false;
+function renderMusic(message = '') {
+  document.querySelectorAll('.music-toggle').forEach(button => { const label = `${musicEnabled ? 'Silenciar' : 'Activar'} música`; button.setAttribute('aria-pressed', String(musicEnabled)); button.setAttribute('aria-label', label); button.title = label; button.textContent = '🎵'; });
+  document.querySelectorAll('.music-status').forEach(status => { status.textContent = message; });
+}
+document.querySelectorAll('.music-toggle').forEach(button => button.addEventListener('click', async () => {
+  const buttons = document.querySelectorAll('.music-toggle'); buttons.forEach(item => { item.disabled = true; });
+  try { musicEnabled = await battleMusic.setEnabled(!musicEnabled); renderMusic(); }
+  catch { musicEnabled = false; renderMusic('La música no está disponible en este navegador.'); }
+  finally { buttons.forEach(item => { item.disabled = false; }); }
+}));
+
+document.querySelectorAll('.music-volume').forEach(slider => slider.addEventListener('input', () => {
+  const value = Math.max(0, Math.min(100, Number(slider.value)));
+  if (!Number.isFinite(value)) return;
+  battleMusic.setVolume(value / 100);
+  document.querySelectorAll('.music-volume').forEach(control => { control.value = String(value); });
+}));
 
 function renderSound(message = '') {
-  document.querySelectorAll('.sound-toggle').forEach(button => { button.setAttribute('aria-pressed', String(soundEnabled)); button.textContent = `Sonido: ${soundEnabled ? 'activado' : 'desactivado'}`; });
+  document.querySelectorAll('.sound-toggle').forEach(button => { const label = `${soundEnabled ? 'Silenciar' : 'Activar'} sonido`; button.setAttribute('aria-pressed', String(soundEnabled)); button.setAttribute('aria-label', label); button.title = label; button.textContent = soundEnabled ? '🔊' : '🔇'; });
   document.querySelectorAll('.sound-status').forEach(status => { status.textContent = message; });
 }
 document.querySelectorAll('.sound-toggle').forEach(button => button.addEventListener('click', async () => {
@@ -104,11 +142,6 @@ function playTone(kind) {
     oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
   } catch { /* El combate sigue funcionando si el navegador bloquea audio. */ }
 }
-
-document.querySelectorAll('.effects-toggle').forEach(button => button.addEventListener('click', () => {
-  const enabled = document.body.classList.toggle('reduce-effects') === false;
-  document.querySelectorAll('.effects-toggle').forEach(toggle => { toggle.setAttribute('aria-pressed', String(enabled)); toggle.textContent = `Animaciones: ${enabled ? 'activadas' : 'desactivadas'}`; });
-}));
 
 function showGuestTrial() {
   if (!account && guestTrialAvailable !== null) accountMessage.textContent = guestTrialAvailable ? 'Puedes iniciar una partida de prueba como invitado.' : 'Ya has iniciado tu partida de prueba. Inicia sesión o crea una cuenta para volver a jugar.';
@@ -184,21 +217,36 @@ accountLogout.addEventListener('click', async () => {
 });
 
 function resetSession(text) {
-  document.body.classList.remove('in-combat');
+  joinGeneration++; joinPending = false; joinRecoveryMessage = '';
+  rematchGeneration++; rematchDeadline = 0; rematchAccepted = false;
+  battleMusic.setActive(false);
+  gameGuide.close();
+  warmupUI.hide();
+  document.body.classList.remove('in-combat', 'result-screen', 'result-victory', 'result-defeat', 'result-draw');
   clearInterval(interval); clearInterval(matchInterval); clearInterval(rematchInterval); rematchTimer.textContent = '';
   resumeSecret = null; sessionStorage.removeItem(secretKey); myId = null;
-  quiz.hidden = true; combat.hidden = true; rematch.hidden = true; botOffer.hidden = true; lobbyControls.hidden = true; roomInfo.hidden = true; roomCodeText.textContent = ''; copyRoomMessage.textContent = '';
+  quiz.hidden = true; combat.hidden = true; rematch.hidden = true; botOffer.hidden = true; lobbyControls.hidden = true; roomInfo.hidden = true; roomCodeText.textContent = ''; roomInviteInput.value = ''; copyRoomMessage.textContent = '';
   characterSelect.hidden = true; combatEvent.textContent = ''; combatConnection.hidden = true; combatConnection.textContent = ''; matchSummary.hidden = true; summaryPlayers.replaceChildren();
-  gameActive = false; privateState = null; clearTimeout(fogTimer); clearTimeout(ultimateTimer); clearTimeout(combatEffectTimer); arena.classList.remove('fogged', 'ultimate-hit');
+  gameActive = false; privateState = null; clearTimeout(fogTimer); clearTimeout(ultimateTimer); clearTimeout(combatEffectTimer); arena.classList.remove('fogged', 'ultimate-hit', 'home-ultimate', 'home-finale', 'impact-shake');
+  combatImpact.hidden = true; combatImpact.textContent = '';
+  activeStageUrl = null; document.body.style.backgroundImage = ''; arenaFlair.hidden = true; arenaFlair.textContent = '';
   list.replaceChildren(); count.textContent = '0 / 2'; form.hidden = false; accountPanel.hidden = false;
   button.disabled = !socket.connected; message.textContent = text; matchResult.textContent = '';
 }
 function showRoomCode(code) {
-  roomInfo.hidden = !code; roomCodeText.textContent = code ?? ''; copyRoomMessage.textContent = '';
+  roomInfo.hidden = !code; roomCodeText.textContent = code ?? '';
+  roomInviteInput.value = code && window.location ? createRoomInviteLink(window.location.href, code) ?? '' : '';
+  copyRoomMessage.textContent = '';
 }
 copyRoomCode.addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(roomCodeText.textContent); copyRoomMessage.textContent = 'Código copiado.'; }
   catch { copyRoomMessage.textContent = 'Selecciona y copia el código que aparece arriba.'; }
+});
+copyRoomLink.addEventListener('click', async () => {
+  const link = roomInviteInput.value;
+  if (!link) { copyRoomMessage.textContent = 'No hay un código de sala disponible.'; return; }
+  try { await navigator.clipboard.writeText(link); copyRoomMessage.textContent = 'Enlace copiado. Compártelo con tu rival.'; }
+  catch { copyRoomMessage.textContent = 'No se pudo copiar automáticamente. Selecciona el enlace o comparte el código.'; }
 });
 function renderPowers() {
   powerups.replaceChildren();
@@ -210,7 +258,7 @@ function renderPowers() {
     choice.addEventListener('click', () => {
       choice.disabled = true;
       socket.timeout(5000).emit('powerup:use', kind, (error, result) => {
-        if (error || !result?.ok) { powerStatus.textContent = error ? 'No se pudo usar el comodín.' : result.error; renderPowers(); }
+        if (error || !result?.ok) { renderPowers(); powerStatus.textContent = error ? 'No se pudo usar el comodín.' : result?.error || 'No se pudo usar el comodín.'; }
       });
     });
     powerups.appendChild(choice);
@@ -220,8 +268,10 @@ function renderPowers() {
   if (privateState.lifesteal) active.push('Robo de vida preparado');
   powerStatus.textContent = active.join(' · ');
   const categories = privateState.completed.length;
-  ultimateProgress.textContent = privateState.ultimateUsed ? 'Especial utilizado.' : `Categorías: ${categories}/7 · ${privateState.specialty}: ${privateState.specialtyCorrect}/2${categories < 7 ? ' (se cuentan después de las siete categorías)' : ''}`;
+  ultimateProgress.textContent = privateState.ultimateUsed ? 'Especial utilizado.' : `Especial: ${categories}/7 · ${privateState.specialtyCorrect}/2`;
+  ultimateProgress.title = categories < 7 ? 'Los aciertos de especialidad cuentan después de completar las siete categorías.' : `Especialidad: ${privateState.specialty}.`;
   ultimateButton.disabled = !gameActive || !privateState.ultimateReady;
+  ultimateButton.textContent = privateState.ultimateReady && !privateState.ultimateUsed ? '¡Especial listo!' : 'Lanzar especial';
 }
 socket.on('game:private', (state) => {
   privateState = state; renderPowers();
@@ -235,24 +285,33 @@ socket.on('game:effect', (effect) => {
 ultimateButton.addEventListener('click', () => {
   ultimateButton.disabled = true;
   socket.timeout(5000).emit('ultimate:use', (error, result) => {
-    if (error || !result?.ok) { powerStatus.textContent = error ? 'No se pudo lanzar el especial.' : result.error; renderPowers(); }
+    if (error || !result?.ok) { renderPowers(); powerStatus.textContent = error ? 'No se pudo lanzar el especial.' : result?.error || 'No se pudo lanzar el especial.'; }
   });
 });
 
 function showHealth(players) {
+  battleMusic.setHealth(players);
   healthBars.replaceChildren();
   players.forEach((player) => {
-    const row = document.createElement('div'); row.className = 'health-row';
+    const critical = player.health <= 25;
+    const row = document.createElement('div'); row.className = critical ? 'health-row critical' : 'health-row';
     const label = document.createElement('label');
-    const character = characters.find((item) => item.id === player.characterId);
-    label.textContent = `${player.name}${player.id === myId ? ' (YO)' : ''} · ${character?.name ?? 'Sin elegir'}: ${player.health} / 100 · Racha: ${player.streak}`;
+    const heart = document.createElement('span'); heart.className = 'health-heart'; heart.setAttribute('aria-hidden', 'true'); heart.textContent = '♥';
+    const description = document.createElement('span'); description.textContent = ` Vida de ${player.name}${player.id === myId ? ' (YO)' : ''}: ${player.health} / 100 · Racha: ${player.streak}${critical ? ' · ¡Vida crítica!' : ''}`;
+    label.append(heart, description);
     const bar = document.createElement('progress'); bar.max = 100; bar.value = player.health;
-    bar.setAttribute('aria-label', `Vida de ${player.name}`);
+    bar.setAttribute('aria-label', `Vida de ${player.name}${critical ? ': vida crítica' : ''}`);
     row.append(label, bar); healthBars.appendChild(row);
   });
 }
 function showArena(match) {
-  if (match.stageUrl) arena.style.backgroundImage = `url("${match.stageUrl}")`;
+  clearTimeout(ultimateTimer); clearTimeout(combatEffectTimer);
+  combatImpact.hidden = true; combatImpact.textContent = '';
+  arena.classList.remove('ultimate-hit', 'home-ultimate', 'home-finale', 'impact-shake');
+  arenaFlair.hidden = true; arenaFlair.textContent = '';
+  activeStageUrl = match.stageUrl || null;
+  arena.style.backgroundImage = activeStageUrl ? `url("${activeStageUrl}")` : '';
+  document.body.style.backgroundImage = arena.style.backgroundImage;
   fighters.replaceChildren();
   match.players.forEach((player) => {
     const character = characters.find((item) => item.id === player.characterId);
@@ -274,10 +333,13 @@ async function loadCharacters() {
       const category = document.createElement('small'); category.textContent = character.category;
       choice.append(img, label, category);
       choice.addEventListener('click', () => {
+        const selectingPlayer = myId;
         characterList.querySelectorAll('button').forEach((button) => { button.disabled = true; });
         socket.timeout(5000).emit('character:select', character.id, (error, result) => {
+          if (!selectingPlayer || myId !== selectingPlayer || gameActive || !combat.hidden || !socket.connected) return;
           if (error || !result.ok) { message.textContent = error ? 'No se pudo elegir. Inténtalo otra vez.' : result.error; characterList.querySelectorAll('button').forEach((button) => { button.disabled = false; }); return; }
           characterSelect.hidden = true; message.textContent = `Has elegido a ${character.name}. Esperando al rival…`;
+          warmupUI.show();
         });
       });
       characterList.appendChild(choice);
@@ -287,31 +349,39 @@ async function loadCharacters() {
 }
 const charactersReady = loadCharacters();
 socket.on('match:started', (match) => {
+  gameGuide.close();
+  warmupUI.hide();
   clearInterval(rematchInterval); rematchTimer.textContent = '';
   combatConnection.hidden = true; combatConnection.textContent = '';
+  document.body.classList.remove('result-screen', 'result-victory', 'result-defeat', 'result-draw');
   document.body.classList.add('in-combat');
   botOffer.hidden = true; lobbyControls.hidden = true;
+  battleMusic.setRemaining(match.durationMs); battleMusic.setActive(true);
   gameActive = true; privateState = null; renderPowers(); clearTimeout(fogTimer); arena.classList.remove('fogged');
   characterSelect.hidden = true; combat.hidden = false; rematch.hidden = true; matchSummary.hidden = true; summaryPlayers.replaceChildren(); acceptRematch.hidden = false; acceptRematch.disabled = false; matchResult.textContent = ''; combatEvent.textContent = ''; message.textContent = '¡Combate en marcha!'; showHealth(match.players); showArena(match);
   clearInterval(matchInterval);
   const end = performance.now() + match.durationMs;
   const update = () => {
-    const seconds = Math.max(0, Math.ceil((end - performance.now()) / 1000));
+    const remaining = Math.max(0, end - performance.now()); battleMusic.setRemaining(remaining);
+    const seconds = Math.ceil(remaining / 1000);
     matchTimer.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   };
   update(); matchInterval = setInterval(update, 250);
 });
 socket.on('match:resumed', (match) => {
+  gameGuide.close();
+  warmupUI.hide();
   combatConnection.hidden = true; combatConnection.textContent = '';
   document.body.classList.add('in-combat');
+  battleMusic.setRemaining(match.durationMs); battleMusic.setActive(true);
   gameActive = true; renderPowers();
   characterSelect.hidden = true; combat.hidden = false; showHealth(match.players); showArena(match); message.textContent = '¡Los dos jugadores han vuelto!';
   clearInterval(matchInterval);
   const end = performance.now() + match.durationMs;
-  const update = () => { const seconds = Math.max(0, Math.ceil((end - performance.now()) / 1000)); matchTimer.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
+  const update = () => { const remaining = Math.max(0, end - performance.now()); battleMusic.setRemaining(remaining); const seconds = Math.ceil(remaining / 1000); matchTimer.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
   update(); matchInterval = setInterval(update, 250);
 });
-socket.on('match:paused', (state) => { gameActive = false; renderPowers(); clearInterval(interval); quiz.hidden = true; message.textContent = state.message; combatConnection.textContent = `${state.message} El tiempo de combate sigue contando.`; combatConnection.hidden = false; });
+socket.on('match:paused', (state) => { battleMusic.setActive(false); gameGuide.close(); gameActive = false; renderPowers(); clearInterval(interval); quiz.hidden = true; message.textContent = state.message; combatConnection.textContent = `${state.message} El tiempo de combate sigue contando.`; combatConnection.hidden = false; });
 socket.on('match:offer-bot', () => { if (myId && !gameActive) botOffer.hidden = false; });
 socket.on('match:offer-cancelled', () => { botOffer.hidden = true; acceptBot.disabled = false; });
 acceptBot.addEventListener('click', () => {
@@ -330,29 +400,57 @@ leaveLobby.addEventListener('click', () => {
 });
 socket.on('match:health', (state) => {
   showHealth(state.players);
+  const homeSpecial = state.ultimate && isHomeStage(state.players, state.attackerId, characters, activeStageUrl);
   if (state.damage > 0 || state.blocked) playTone(state.ultimate ? 'special' : 'hit');
   if (state.damage > 0 || state.blocked) {
     clearTimeout(combatEffectTimer);
     const figures = [...fighters.querySelectorAll('.fighter')];
     figures.forEach(figure => figure.classList.remove('fighter-attacking', 'fighter-hit', 'fighter-blocking'));
-    void arena.offsetWidth;
+    arena.classList.remove('impact-shake'); combatImpact.hidden = true;
+    const attackerIndex = state.players.findIndex(player => player.id === state.attackerId);
+    if (attackerIndex === 0 || attackerIndex === 1) {
+      combatImpact.className = `combat-impact ${attackerIndex === 0 ? 'impact-right' : 'impact-left'}${state.blocked ? ' impact-blocked' : ''}${state.ultimate ? ' impact-special' : ''}`;
+      combatImpact.textContent = state.blocked ? '¡BLOQUEO!' : `−${state.damage}`;
+      void arena.offsetWidth;
+      combatImpact.hidden = false; arena.classList.add('impact-shake');
+    }
     figures.find(figure => figure.dataset.playerId === state.attackerId)?.classList.add('fighter-attacking');
     figures.find(figure => figure.dataset.playerId !== state.attackerId)?.classList.add(state.blocked ? 'fighter-blocking' : 'fighter-hit');
-    combatEffectTimer = setTimeout(() => figures.forEach(figure => figure.classList.remove('fighter-attacking', 'fighter-hit', 'fighter-blocking')), 550);
+    combatEffectTimer = setTimeout(() => {
+      figures.forEach(figure => figure.classList.remove('fighter-attacking', 'fighter-hit', 'fighter-blocking'));
+      combatImpact.hidden = true; arena.classList.remove('impact-shake');
+    }, 850);
   }
-  if (state.ultimate) { clearTimeout(ultimateTimer); arena.classList.remove('ultimate-hit'); void arena.offsetWidth; arena.classList.add('ultimate-hit'); ultimateTimer = setTimeout(() => arena.classList.remove('ultimate-hit'), 650); }
+  if (state.ultimate) {
+    clearTimeout(ultimateTimer); arena.classList.remove('ultimate-hit', 'home-ultimate');
+    arenaFlair.hidden = true; arenaFlair.textContent = '';
+    void arena.offsetWidth; arena.classList.add('ultimate-hit');
+    if (homeSpecial) { arena.classList.add('home-ultimate'); arenaFlair.textContent = '¡Especial en su escenario!'; arenaFlair.hidden = false; }
+    ultimateTimer = setTimeout(() => { arena.classList.remove('ultimate-hit', 'home-ultimate'); arenaFlair.hidden = true; arenaFlair.textContent = ''; }, homeSpecial ? 950 : 650);
+  }
   const attacker = state.players.find((player) => player.id === state.attackerId);
-  if (attacker && (state.damage > 0 || state.blocked)) combatEvent.textContent = `${attacker.name}: ${state.ultimate ? '¡Ataque especial! ' : state.specialist ? '¡Especialidad! ' : ''}${state.blocked ? '¡Bloqueado por escudo!' : `${state.damage} de daño`}${state.healing ? ` y +${state.healing} de vida` : ''}.`;
+  if (attacker && (state.damage > 0 || state.blocked)) combatEvent.textContent = `${attacker.name}: ${homeSpecial ? '¡Especial en su escenario! ' : state.ultimate ? '¡Ataque especial! ' : state.specialist ? '¡Especialidad! ' : ''}${state.blocked ? '¡Bloqueado por escudo!' : `${state.damage} de daño`}${state.healing ? ` y +${state.healing} de vida` : ''}.`;
 });
 socket.on('match:finished', (match) => {
+  rematchGeneration++; rematchDeadline = 0; rematchAccepted = false;
+  battleMusic.setActive(false);
+  gameGuide.close();
   combatConnection.hidden = true; combatConnection.textContent = '';
   document.body.classList.remove('in-combat');
+  document.body.classList.add('result-screen'); document.body.style.backgroundImage = '';
   gameActive = false; renderPowers(); clearTimeout(fogTimer); arena.classList.remove('fogged');
   clearInterval(matchInterval); clearInterval(interval); quiz.hidden = true;
   showHealth(match.players);
   const winner = match.players.find((player) => player.id === match.winnerId);
+  document.body.classList.remove('result-victory', 'result-defeat', 'result-draw');
+  document.body.classList.add(!winner ? 'result-draw' : winner.id === myId ? 'result-victory' : 'result-defeat');
+  if (soundEnabled) playResultJingle(audioContext, !winner ? 'draw' : winner.id === myId ? 'victory' : 'defeat');
+  resultPlayers.replaceChildren();
+  const orderedPlayers = [...match.players].sort((a, b) => Number(b.id === myId) - Number(a.id === myId));
+  orderedPlayers.forEach((player) => { const badge = document.createElement('span'); badge.className = 'result-player'; badge.textContent = `${player.name}${player.id === myId ? ' (YO)' : ''}`; resultPlayers.appendChild(badge); });
   const reason = match.reason === 'ko' ? '¡K.O.! ' : match.reason === 'abandon' ? 'Abandono. ' : 'Tiempo agotado. ';
   matchResult.textContent = winner ? `${reason}Ganador: ${winner.name}${winner.id === myId ? ' (YO)' : ''}.` : `${reason}¡Empate!`;
+  if (winner && isHomeStage(match.players, winner.id, characters, activeStageUrl)) { arena.classList.add('home-finale'); matchResult.textContent += ' ¡Victoria en su escenario!'; }
   if (account && match.historySaved === false) matchResult.textContent += ' No se ha podido guardar el historial.';
   if (account && match.historySaved !== false) void loadHistory(account);
   summaryPlayers.replaceChildren();
@@ -367,7 +465,7 @@ socket.on('match:finished', (match) => {
     details.textContent = `Aciertos: ${stats.correct} · Fallos: ${stats.incorrect} · Tiempo agotado: ${stats.timeout} · Precisión: ${accuracy} · Mejor racha: ${stats.bestStreak} · Daño causado: ${stats.damageDealt}`;
     card.append(name, details); summaryPlayers.appendChild(card);
   }
-  matchSummary.hidden = false;
+  matchSummary.hidden = true; showStats.setAttribute('aria-expanded', 'false');
   rematch.hidden = false; acceptRematch.disabled = false;
   if (match.rematchAllowed === false) {
     if (!account) { guestTrialAvailable = false; showGuestTrial(); }
@@ -377,25 +475,39 @@ socket.on('match:finished', (match) => {
   }
   rematchMessage.textContent = `¿Quieres revancha? Hay ${Math.ceil(match.rematchMs / 1000)} segundos para que ambos acepten.`;
   clearInterval(rematchInterval);
-  const rematchEnd = performance.now() + match.rematchMs;
+  rematchDeadline = performance.now() + match.rematchMs;
   const updateRematch = () => {
-    const remaining = Math.max(0, Math.ceil((rematchEnd - performance.now()) / 1000));
+    const remaining = Math.max(0, Math.ceil((rematchDeadline - performance.now()) / 1000));
     rematchTimer.textContent = `Tiempo restante aproximado: ${remaining} s`;
     if (remaining === 0) { clearInterval(rematchInterval); acceptRematch.disabled = true; }
   };
   updateRematch(); rematchInterval = setInterval(updateRematch, 250);
 });
 socket.on('rematch:status', (state) => {
-  rematchMessage.textContent = state.accepted.includes(myId) ? 'Has aceptado. Esperando al rival…' : 'El rival ha pedido revancha. ¿Aceptas?';
+  rematchAccepted = state.accepted.includes(myId);
+  if (rematchAccepted) acceptRematch.disabled = true;
+  rematchMessage.textContent = rematchAccepted ? 'Has aceptado. Esperando al rival…' : 'El rival ha pedido revancha. ¿Aceptas?';
 });
 socket.on('session:closed', (state) => resetSession(state.reason));
-acceptRematch.addEventListener('click', () => { acceptRematch.disabled = true; socket.emit('rematch:accept', (result) => { if (!result.ok) acceptRematch.disabled = false; }); });
+acceptRematch.addEventListener('click', () => {
+  if (rematch.hidden || rematchAccepted || !rematchDeadline || performance.now() >= rematchDeadline) return;
+  const generation = rematchGeneration;
+  acceptRematch.disabled = true;
+  socket.timeout(3000).emit('rematch:accept', (error, result) => {
+    if (generation !== rematchGeneration || rematch.hidden || rematchAccepted || performance.now() >= rematchDeadline) return;
+    if (error || !result?.ok) {
+      acceptRematch.disabled = false;
+      rematchMessage.textContent = error ? 'No se pudo confirmar la revancha. Inténtalo de nuevo.' : result?.error || 'No se pudo aceptar la revancha. Inténtalo de nuevo.';
+    }
+  });
+});
 declineRematch.addEventListener('click', () => socket.emit('rematch:decline'));
 
 socket.on('connect', async () => {
+  const generation = joinGeneration;
   button.disabled = true;
-  if (!await charactersReady || !await accountReady) return;
-  if (!resumeSecret) { message.textContent = 'Conectado. Elige tu nombre para entrar.'; button.disabled = false; return; }
+  if (!await charactersReady || !await accountReady || generation !== joinGeneration || !socket.connected) return;
+  if (!resumeSecret) { message.textContent = joinRecoveryMessage || 'Conectado. Elige tu nombre para entrar.'; joinRecoveryMessage = ''; button.disabled = false; return; }
   message.textContent = 'Intentando recuperar tu partida…'; button.disabled = true;
   socket.timeout(5000).emit('session:resume', resumeSecret, (error, result) => {
     if (error || !result.ok) { resetSession('No se pudo recuperar la partida. Vuelve a entrar.'); return; }
@@ -403,6 +515,11 @@ socket.on('connect', async () => {
   });
 });
 socket.on('disconnect', () => {
+  joinGeneration++;
+  if (joinPending) { joinPending = false; joinRecoveryMessage = 'Se interrumpió la entrada. Cuando vuelva la conexión, inténtalo de nuevo.'; }
+  battleMusic.setActive(false);
+  gameGuide.close();
+  warmupUI.hide();
   gameActive = false; renderPowers();
   clearInterval(interval); quiz.hidden = true; button.disabled = true;
   message.textContent = 'Conexión perdida. Intentando volver a la partida…';
@@ -419,20 +536,29 @@ socket.on('quiz:question', (question) => {
     timerText.textContent = `Tiempo: ${Math.ceil(remaining / 1000)} s`;
     questionProgress.value = Math.min(100, 100 * remaining / question.durationMs);
     questionProgress.classList.toggle('urgent', remaining <= 3000);
+    if (remaining === 0) {
+      clearInterval(interval);
+      answers.querySelectorAll('button').forEach(button => { button.disabled = true; });
+      resultText.textContent = 'Tiempo agotado. Esperando resultado…';
+    }
   };
-  update(); interval = setInterval(update, 100);
   question.options.forEach((text, index) => {
     const option = document.createElement('button'); option.type = 'button'; option.textContent = `${index + 1}. ${text}`; option.dataset.answer = text;
     option.addEventListener('click', () => {
+      if (performance.now() >= end) { update(); return; }
+      clearInterval(interval);
+      resultText.textContent = 'Comprobando respuesta…';
       option.classList.add('answer-selected');
       answers.querySelectorAll('button').forEach((button) => { button.disabled = true; });
       socket.emit('quiz:answer', { token: question.token, index });
     });
     answers.appendChild(option);
   });
+  update();
+  if (performance.now() < end) interval = setInterval(update, 100);
 });
 document.addEventListener('keydown', (event) => {
-  if (!gameActive || quiz.hidden || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  if (!gameActive || quiz.hidden || gameGuide.isOpen() || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
   if (event.target instanceof HTMLElement && (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(event.target.tagName))) return;
   if (!/^[1-4]$/.test(event.key)) return;
   const option = answers.querySelectorAll('button')[Number(event.key) - 1];
@@ -449,17 +575,28 @@ socket.on('quiz:result', (result) => {
   resultText.textContent = result.outcome === 'correct' ? '¡Correcto!' : `${result.outcome === 'timeout' ? 'Tiempo agotado.' : 'Incorrecto.'} Respuesta: ${result.correctAnswer}.`;
 });
 form.addEventListener('submit', (event) => {
-  event.preventDefault(); button.disabled = true;
+  event.preventDefault();
+  if (!socket.connected || joinPending) return;
+  const generation = ++joinGeneration;
+  joinPending = true; button.disabled = true;
   socket.timeout(5000).emit('join', { name: nameInput.value, mode: mode.value, botLevel: botLevel.value, code: privateCodeInput.value }, (error, result) => {
+    if (generation !== joinGeneration || !joinPending) return;
+    joinPending = false;
+    if (error) {
+      joinRecoveryMessage = 'No se pudo confirmar la entrada. Cuando vuelva la conexión, inténtalo de nuevo.';
+      button.disabled = true; socket.disconnect().connect(); return;
+    }
     button.disabled = false;
-    if (error) { message.textContent = 'El servidor no ha respondido. Inténtalo de nuevo.'; return; }
-    if (!result.ok) { message.textContent = result.error; return; }
+    if (!result?.ok) { message.textContent = result?.error || 'No se pudo entrar en la sala.'; return; }
     myId = result.id; resumeSecret = result.secret; sessionStorage.setItem(secretKey, resumeSecret); showRoomCode(result.roomCode); form.hidden = true; accountPanel.hidden = true; lobbyControls.hidden = false;
     characterList.querySelectorAll('button').forEach((button) => { button.disabled = false; });
-    characterSelect.hidden = false; message.textContent = 'Elige tu personaje.';
+    characterSelect.hidden = false; message.textContent = '';
   });
 });
-mode.addEventListener('change', () => { botLevelField.hidden = mode.value !== 'bot'; privateCodeField.hidden = mode.value !== 'private-join'; privateCodeInput.required = mode.value === 'private-join'; });
+function updateModeFields() { botLevelField.hidden = mode.value !== 'bot'; privateCodeField.hidden = mode.value !== 'private-join'; privateCodeInput.required = mode.value === 'private-join'; }
+mode.addEventListener('change', updateModeFields);
+const invitedCode = window.location ? readRoomInvite(window.location.search) : null;
+if (invitedCode) { mode.value = 'private-join'; privateCodeInput.value = invitedCode; updateModeFields(); }
 socket.on('players', (players) => {
   list.replaceChildren(); count.textContent = `${players.length} / 2`;
   players.forEach((player) => {

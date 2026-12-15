@@ -403,11 +403,14 @@ test('el catálogo y las imágenes de los ocho personajes están disponibles', a
   const characters = await response.json() as Array<{imageUrl: string; stageUrl: string}>;
   assert.equal(characters.length, 8);
   for (const character of characters) {
-    for (const asset of [character.imageUrl, character.stageUrl]) {
-      const result = await fetch(`${url}${asset}`); assert.equal(result.status, 200, asset);
-      assert.match(result.headers.get('content-type') ?? '', /^image\/jpeg/);
-      await result.arrayBuffer();
-    }
+    const sprite = await fetch(`${url}${character.imageUrl}`); assert.equal(sprite.status, 200, character.imageUrl);
+    assert.match(sprite.headers.get('content-type') ?? '', /^image\/png/);
+    const bytes = new Uint8Array(await sprite.arrayBuffer());
+    assert.deepEqual([...bytes.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    assert.equal(bytes[25], 6, 'el PNG debe incluir canal alfa RGBA');
+    const stage = await fetch(`${url}${character.stageUrl}`); assert.equal(stage.status, 200, character.stageUrl);
+    assert.match(stage.headers.get('content-type') ?? '', /^image\/jpeg/);
+    await stage.arrayBuffer();
   }
 });
 
