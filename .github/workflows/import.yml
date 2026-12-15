@@ -1,0 +1,21 @@
+name: Import verified upstream snapshot
+on:
+  push:
+    branches: [sync/trivia-import-b5a3f21]
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Copy the pinned tree without executing source code
+        run: |
+          set -eu
+          git fetch --no-tags https://github.com/javiersantos-create/ProyectoIntermodular.git b5a3f218f5b8d37a71e6ad53d83b73d9206c1016
+          tree=$(git rev-parse 'b5a3f218f5b8d37a71e6ad53d83b73d9206c1016^{tree}')
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Keep the destination history and exclude this helper workflow.
+          commit=$(git commit-tree "$tree" -p 58e40815459e034b9f046263ef8616cdde9b2a3e -m 'Sincronizar con javiersantos-create/ProyectoIntermodular@b5a3f218f5b8d37a71e6ad53d83b73d9206c1016')
+          git push origin "$commit:refs/heads/sync/trivia-snapshot-b5a3f21"
